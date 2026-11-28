@@ -6,7 +6,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 
 use gmkctl::device::hidraw::{
-    discover_devices, find_screen_device, find_via_device, HidrawTransport, HidrawViaTransport,
+    discover_devices, find_screen_device, find_via_device, install_udev_rules, HidrawTransport,
+    HidrawViaTransport,
 };
 use gmkctl::device::GMK104_WIRED;
 use gmkctl::media::image::{blank_frame, default_dimensions, load_media, FitMode};
@@ -70,6 +71,14 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Change the global animation frame delay (ms) without re-uploading images
+    SetDelay {
+        /// Frame interval in milliseconds (minimum 60ms)
+        delay_ms: u16,
+        /// Show what would change without writing to the keyboard
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Upload a PNG/JPG/GIF to slot 1 or slot 2 (preserves the other slot via local cache)
     Upload {
         /// Path to image or GIF file
@@ -120,6 +129,8 @@ enum Commands {
         #[command(subcommand)]
         action: RgbAction,
     },
+    /// Install the udev rule via pkexec so root is not required
+    SetupUdev,
 }
 
 #[derive(Subcommand)]
@@ -336,6 +347,28 @@ fn cmd_show(cli: &Cli, target: ShowTarget, dry_run: bool) -> Result<()> {
     cfg.set_show_image(slot);
     write_config(&mut transport, &cfg, opts)?;
     println!("Active display switched to {slot}");
+    Ok(())
+}
+
+fn cmd_set_delay(cli: &Cli, delay_ms: u16, dry_run: bool) -> Result<()> {
+    if delay_ms < 60 {
+        bail!("animation delay must be at least 60 ms (got {delay_ms} ms)");
+    }
+    if dry_run {
+        println!("Dry-run: would set global frame delay to {delay_ms} ms");
+        return Ok(());
+    }
+
+    let mut transport = open_screen(cli)?;
+    let opts = TransferOptions::default();
+    let mut cfg = read_config(&mut transport, opts)?;
+    let backup = backup_config(transport.device.vid, transport.device.pid, &cfg)?;
+    if cli.verbose {
+        println!("Backup saved: {}", backup.display());
+    }
+    cfg.set_frame_duration_ms(delay_ms);
+    write_config(&mut transport, &cfg, opts)?;
+    println!("Global frame delay set to {delay_ms} ms");
     Ok(())
 }
 
@@ -628,6 +661,7 @@ fn main() -> Result<()> {
             cmd_sync_time(&cli, datetime.as_deref(), *dry_run)
         }
         Commands::Show { target, dry_run } => cmd_show(&cli, *target, *dry_run),
+        Commands::SetDelay { delay_ms, dry_run } => cmd_set_delay(&cli, *delay_ms, *dry_run),
         Commands::Upload {
             file,
             slot,
@@ -656,5 +690,10 @@ fn main() -> Result<()> {
             *dry_run,
         ),
         Commands::Rgb { action } => cmd_rgb(&cli, action),
+        Commands::SetupUdev => {
+            install_udev_rules()?;
+            println!("Installed /etc/udev/rules.d/70-gmk104.rules and reloaded udev.");
+            Ok(())
+        }
     }
 }

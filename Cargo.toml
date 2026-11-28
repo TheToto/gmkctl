@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "gmk-gui"
-path = "src/bin/gmk-gui.rs"
+path = "src/bin/gmk_gui/main.rs"
 
 [dependencies]
 anyhow = "1"

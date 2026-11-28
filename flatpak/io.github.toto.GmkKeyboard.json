@@ -13,7 +13,8 @@
     "--socket=fallback-x11",
     "--device=all",
     "--filesystem=/sys/class/hidraw:ro",
-    "--filesystem=/sys/devices:ro"
+    "--filesystem=/sys/devices:ro",
+    "--talk-name=org.freedesktop.Flatpak"
   ],
   "build-options": {
     "append-path": "/usr/lib/sdk/rust-stable/bin",

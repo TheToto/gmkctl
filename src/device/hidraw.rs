@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
@@ -12,6 +13,53 @@ use super::{
 };
 use crate::protocol::packet::{REPORT_SIZE, RESPONSE_SIZE};
 use crate::protocol::rgb::VIA_REPORT_SIZE;
+
+pub const UDEV_RULES_CONTENT: &str = include_str!("../../udev/70-gmk104.rules");
+
+/// Returns `true` if a GMK104/GMK87 screen or VIA interface is connected without rw permissions.
+pub fn needs_udev_setup() -> bool {
+    let Ok(devices) = discover_devices(Some(GMK104_WIRED.vid), None) else {
+        return false;
+    };
+    devices
+        .iter()
+        .any(|d| (d.is_screen_interface || d.is_via_interface) && !d.readable_writable)
+}
+
+/// Installs `/etc/udev/rules.d/70-gmk104.rules` via `pkexec` (Flatpak-aware) and reloads udev.
+pub fn install_udev_rules() -> Result<()> {
+    let script = format!(
+        "cat <<'EOF' > /etc/udev/rules.d/70-gmk104.rules\n{}\nEOF\nchmod 644 /etc/udev/rules.d/70-gmk104.rules && udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw && udevadm settle",
+        UDEV_RULES_CONTENT.trim_end()
+    );
+
+    let in_flatpak = Path::new("/.flatpak-info").exists();
+    let mut cmd = if in_flatpak {
+        let mut c = Command::new("flatpak-spawn");
+        c.arg("--host").arg("pkexec");
+        c
+    } else {
+        Command::new("pkexec")
+    };
+
+    let output = cmd
+        .arg("sh")
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .context("failed to launch pkexec for one-time udev setup")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "udev setup canceled or failed (exit {}): {}",
+            output.status,
+            stderr.trim()
+        );
+    }
+
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredDevice {
