@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=GMK Keyboard
+Comment=Configure ZUOYA GMK104 LCD screen and RGB lighting
+Exec=gmk-gui
+Icon=io.github.toto.GmkKeyboard
+Terminal=false
+Type=Application
+Categories=Utility;Settings;HardwareSettings;
+StartupWMClass=io.github.toto.GmkKeyboard

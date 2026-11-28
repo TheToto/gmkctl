@@ -1,0 +1,31 @@
+[package]
+name = "gmkctl"
+version = "0.1.0"
+edition = "2021"
+description = "CLI and Libadwaita GUI for ZUOYA GMK104 (and future GMK87) keyboard LCD & RGB control"
+license = "MIT"
+
+[[bin]]
+name = "gmkctl"
+path = "src/main.rs"
+
+[[bin]]
+name = "gmk-gui"
+path = "src/bin/gmk-gui.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+gtk4 = { version = "0.11", features = ["v4_12"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "bmp", "webp"] }
+indicatif = "0.17"
+libadwaita = { version = "0.9", features = ["v1_5"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+lto = true
+strip = true

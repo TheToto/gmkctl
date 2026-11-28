@@ -1,0 +1,3 @@
+# ZUOYA GMK104 / GMK87 USB & 2.4GHz HID access for logged-in user (no root needed)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5055", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="320f", ATTRS{idProduct}=="5088", TAG+="uaccess"

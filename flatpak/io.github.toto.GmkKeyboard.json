@@ -1,0 +1,47 @@
+{
+  "id": "io.github.toto.GmkKeyboard",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "49",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "gmk-gui",
+  "finish-args": [
+    "--share=ipc",
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--device=all",
+    "--filesystem=/sys/class/hidraw:ro",
+    "--filesystem=/sys/devices:ro"
+  ],
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "build-args": [
+      "--share=network"
+    ],
+    "env": {
+      "CARGO_HOME": "/run/build/gmkctl/cargo"
+    }
+  },
+  "modules": [
+    {
+      "name": "gmkctl",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cargo build --release --locked",
+        "install -Dm755 target/release/gmk-gui /app/bin/gmk-gui",
+        "install -Dm755 target/release/gmkctl /app/bin/gmkctl",
+        "install -Dm644 data/io.github.toto.GmkKeyboard.desktop /app/share/applications/io.github.toto.GmkKeyboard.desktop",
+        "install -Dm644 data/io.github.toto.GmkKeyboard.metainfo.xml /app/share/metainfo/io.github.toto.GmkKeyboard.metainfo.xml",
+        "install -Dm644 data/io.github.toto.GmkKeyboard.svg /app/share/icons/hicolor/scalable/apps/io.github.toto.GmkKeyboard.svg"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": ".."
+        }
+      ]
+    }
+  ]
+}

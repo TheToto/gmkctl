@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.toto.GmkKeyboard</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>GMK Keyboard</name>
+  <summary>Configure ZUOYA GMK104 LCD screen and RGB lighting</summary>
+  <developer id="io.github.thetoto">
+    <name>TheToto</name>
+  </developer>
+  <description>
+    <p>
+      GMK Keyboard (gmkctl / gmk-gui) is a native GTK4 and Libadwaita application for Linux to
+      upload animated GIFs and images to the ZUOYA GMK104 LCD screen, switch display slots,
+      synchronize the keyboard clock, and control VIA RGB Matrix lighting.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.toto.GmkKeyboard.desktop</launchable>
+  <url type="homepage">https://github.com/TheToto/gmkctl</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-11-29" />
+  </releases>
+</component>
