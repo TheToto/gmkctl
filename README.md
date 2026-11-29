@@ -19,11 +19,15 @@ Linux desktop app (`gmk-gui`) and CLI (`gmkctl`) for the **ZUOYA GMK87 (TODO) an
 
 ## Install
 
-### Flatpak
+### Flatpak (recommended, automatic updates via `flatpak update`)
+
+[Download `io.github.toto.GmkKeyboard.flatpakref`](https://thetoto.github.io/gmkctl/io.github.toto.GmkKeyboard.flatpakref) and open it with GNOME Software, or run:
 
 ```bash
 flatpak install --user https://thetoto.github.io/gmkctl/io.github.toto.GmkKeyboard.flatpakref
 ```
+
+Or download the standalone `.flatpak` bundle from [GitHub Releases](https://github.com/TheToto/gmkctl/releases/latest).
 
 ### From source
 
