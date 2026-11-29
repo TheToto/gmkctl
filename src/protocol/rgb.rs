@@ -39,6 +39,28 @@ pub const RGB_EFFECTS: &[(u8, &str)] = &[
     (18, "center-spread"),
 ];
 
+pub const GMK87_EFFECTS: &[(u8, &str)] = &[
+    (0, "off"),
+    (1, "horizontal-dimming-wave"),
+    (2, "horizontal-pulse-wave"),
+    (3, "waterfall"),
+    (4, "full-cycling-colors"),
+    (5, "breathing"),
+    (6, "full-one-color"),
+    (7, "glow-pressed-key"),
+    (8, "glow-spreading"),
+    (9, "glow-row"),
+    (10, "random-pattern"),
+    (11, "rainbow-cycle"),
+    (12, "rainbow-waterfall"),
+    (13, "wave-from-center"),
+    (14, "circling-jk"),
+    (15, "raining"),
+    (16, "wave-left-right"),
+    (17, "slow-saturation-cycle"),
+    (18, "slow-rainbow-from-center"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RgbState {
     pub brightness: u8,
@@ -67,6 +89,13 @@ impl RgbPatch {
     }
 }
 
+pub fn effects_for_model(model: crate::device::KeyboardModel) -> &'static [(u8, &'static str)] {
+    match model {
+        crate::device::KeyboardModel::Gmk104 => RGB_EFFECTS,
+        crate::device::KeyboardModel::Gmk87 => GMK87_EFFECTS,
+    }
+}
+
 pub fn effect_name(id: u8) -> &'static str {
     RGB_EFFECTS
         .iter()
@@ -75,10 +104,23 @@ pub fn effect_name(id: u8) -> &'static str {
         .unwrap_or("unknown")
 }
 
+pub fn effect_name_for_model(model: crate::device::KeyboardModel, id: u8) -> &'static str {
+    effects_for_model(model)
+        .iter()
+        .find(|(eid, _)| *eid == id)
+        .map(|(_, name)| *name)
+        .unwrap_or("unknown")
+}
+
 pub fn parse_effect(input: &str) -> Result<u8> {
+    parse_effect_for_model(crate::device::KeyboardModel::Gmk104, input)
+}
+
+pub fn parse_effect_for_model(model: crate::device::KeyboardModel, input: &str) -> Result<u8> {
+    let table = effects_for_model(model);
     let trimmed = input.trim();
     if let Ok(num) = trimmed.parse::<u8>() {
-        if RGB_EFFECTS.iter().any(|(id, _)| *id == num) {
+        if table.iter().any(|(id, _)| *id == num) {
             return Ok(num);
         }
         bail!("unknown RGB effect id {num} (valid range: 0..=18; run `gmkctl rgb effects`)");
@@ -89,9 +131,15 @@ pub fn parse_effect(input: &str) -> Result<u8> {
         .replace('_', "-")
         .trim_end_matches("-mode")
         .to_string();
-    let aliases: HashMap<&str, u8> = RGB_EFFECTS.iter().map(|(id, name)| (*name, *id)).collect();
+    let aliases: HashMap<&str, u8> = table.iter().map(|(id, name)| (*name, *id)).collect();
     if let Some(&id) = aliases.get(normalized.as_str()) {
         return Ok(id);
+    }
+    // Also accept GMK104 / GMK87 cross-table names if unambiguous
+    for other in [RGB_EFFECTS, GMK87_EFFECTS] {
+        if let Some((id, _)) = other.iter().find(|(_, name)| *name == normalized) {
+            return Ok(*id);
+        }
     }
 
     bail!(

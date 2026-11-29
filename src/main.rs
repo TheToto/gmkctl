@@ -9,22 +9,22 @@ use gmkctl::device::hidraw::{
     discover_devices, find_screen_device, find_via_device, install_udev_rules, HidrawTransport,
     HidrawViaTransport,
 };
-use gmkctl::device::GMK104_WIRED;
+use gmkctl::device::{KeyboardModel, GMK104_WIRED};
 use gmkctl::media::image::{blank_frame, default_dimensions, load_media, FitMode};
-use gmkctl::protocol::config::{DisplaySlot, KeyboardTime};
+use gmkctl::protocol::config::{DisplaySlot, KeyboardTime, ScreenConfig};
 use gmkctl::protocol::packet::FRAME_BLOCK_SIZE;
 use gmkctl::protocol::rgb::{
-    effect_name, get_rgb_state, parse_effect, parse_hex_rgb, qmk_hs_to_rgb, rgb_to_qmk_hs,
-    save_rgb, set_rgb_state, RgbPatch, RgbState, RGB_EFFECTS,
+    effect_name, effect_name_for_model, effects_for_model, get_rgb_state, parse_effect_for_model,
+    parse_hex_rgb, qmk_hs_to_rgb, rgb_to_qmk_hs, save_rgb, set_rgb_state, RgbPatch, RgbState,
 };
 use gmkctl::protocol::transfer::{read_config, upload_frames, write_config, TransferOptions};
-use gmkctl::storage::slots::{backup_config, load_slot, save_slot};
+use gmkctl::storage::slots::{backup_config, load_slot_frames, save_slot_draft};
 
 #[derive(Parser)]
 #[command(
     name = "gmkctl",
     version,
-    about = "CLI utility for ZUOYA GMK104 keyboard LCD screen (GIF/image upload, slot switch, clock sync)"
+    about = "CLI utility for ZUOYA GMK104 / GMK87 keyboard LCD screen and RGB lighting"
 )]
 struct Cli {
     /// USB Vendor ID in hex (e.g. 320f or 0x320f)
@@ -42,6 +42,10 @@ struct Cli {
     /// Verbose output
     #[arg(short, long, global = true)]
     verbose: bool,
+
+    /// Debug mode: allow raw/unclamped values (0..=255) and bypass frame limits
+    #[arg(long, global = true)]
+    debug: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -142,16 +146,16 @@ enum RgbAction {
     Effects,
     /// Set RGB brightness, effect, speed, and/or color
     Set {
-        /// Brightness (device clamps to 0..=4 on stock GMK104 firmware)
+        /// Brightness (0..=4 on GMK104, 0..=9 on GMK87)
         #[arg(short, long)]
         brightness: Option<u8>,
         /// Effect ID (0..=18) or name (e.g. wave, breathe, light)
         #[arg(short, long)]
         effect: Option<String>,
-        /// Effect speed (0..=4)
+        /// Effect speed (0..=4 on GMK104, 0..=9 on GMK87)
         #[arg(short, long)]
         speed: Option<u8>,
-        /// Color as #RRGGBB (converted to QMK hue/saturation)
+        /// Color as #RRGGBB (QMK hue/saturation on GMK104, direct RGB on GMK87)
         #[arg(short, long)]
         color: Option<String>,
         /// QMK hue (0..=255)
@@ -160,6 +164,9 @@ enum RgbAction {
         /// QMK saturation (0..=255)
         #[arg(long)]
         sat: Option<u8>,
+        /// Enable or disable rainbow color mode (GMK87 only)
+        #[arg(long)]
+        rainbow: Option<bool>,
         /// Persist lighting settings to keyboard flash (survives unplug)
         #[arg(long)]
         save: bool,
@@ -259,12 +266,17 @@ fn cmd_list(cli: &Cli) -> Result<()> {
             "other"
         };
         let perms = if dev.readable_writable { "rw" } else { "NO-PERM" };
+        let model_tag = match dev.model {
+            KeyboardModel::Gmk87 => "GMK87",
+            KeyboardModel::Gmk104 => "GMK104",
+        };
         println!(
-            "{}  {:04x}:{:04x}  {}  [{}]  [{}]  {}",
+            "{}  {:04x}:{:04x}  {}  [{}]  [{}]  [{}]  {}",
             dev.dev_path.display(),
             dev.vid,
             dev.pid,
             iface,
+            model_tag,
             role,
             perms,
             dev.product_name
@@ -282,6 +294,7 @@ fn cmd_info(cli: &Cli) -> Result<()> {
         transport.device.vid,
         transport.device.pid
     );
+    println!("Model:  {}", transport.device.model.display_name());
     match cfg.show_image() {
         Ok(slot) => println!("Active display: {slot}"),
         Err(_) => println!("Active display: unknown ({})", cfg.show_image_raw()),
@@ -292,6 +305,20 @@ fn cmd_info(cli: &Cli) -> Result<()> {
     match cfg.time() {
         Ok(t) => println!("Keyboard clock: {t}"),
         Err(e) => println!("Keyboard clock: <invalid BCD: {e}>"),
+    }
+    if transport.device.model == KeyboardModel::Gmk87 {
+        let (r, g, b) = cfg.underglow_rgb();
+        println!(
+            "Underglow RGB:  effect={} ({}), brightness={}/9, speed={}/9, rainbow={}, color=#{:02x}{:02x}{:02x}",
+            cfg.underglow_effect(),
+            effect_name_for_model(KeyboardModel::Gmk87, cfg.underglow_effect()),
+            cfg.underglow_brightness(),
+            cfg.underglow_speed(),
+            cfg.underglow_rainbow(),
+            r,
+            g,
+            b
+        );
     }
     if cli.verbose {
         println!("Raw config hex: {}", cfg.to_hex());
@@ -383,6 +410,12 @@ fn make_progress_bar(total: usize) -> ProgressBar {
     pb
 }
 
+fn display_name_for_path(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 fn cmd_upload(
     cli: &Cli,
     file: &PathBuf,
@@ -407,33 +440,48 @@ fn cmd_upload(
         anim.data.len()
     );
 
-    let vid = cli.vid.unwrap_or(GMK104_WIRED.vid);
-    let pid = cli.pid.unwrap_or(GMK104_WIRED.pid);
+    let model = find_screen_device(cli.vid, cli.pid, cli.device.as_deref())
+        .map(|d| d.model)
+        .unwrap_or(KeyboardModel::Gmk104);
 
     let (slot1_bytes, slot2_bytes) = if slot == 1 {
-        let s2 = load_slot(vid, pid, 2)?.unwrap_or_else(|| {
-            println!("Note: slot 2 not cached yet; using 1 blank frame for slot 2.");
-            blank_frame()
-        });
+        let s2 = load_slot_frames(2)?
+            .map(|a| a.data)
+            .unwrap_or_else(|| {
+                println!("Note: slot 2 not cached yet; using 1 blank frame for slot 2.");
+                blank_frame()
+            });
         (anim.data.clone(), s2)
     } else {
-        let s1 = load_slot(vid, pid, 1)?.unwrap_or_else(|| {
-            println!("Note: slot 1 not cached yet; using 1 blank frame for slot 1.");
-            blank_frame()
-        });
+        let s1 = load_slot_frames(1)?
+            .map(|a| a.data)
+            .unwrap_or_else(|| {
+                println!("Note: slot 1 not cached yet; using 1 blank frame for slot 1.");
+                blank_frame()
+            });
         (s1, anim.data.clone())
     };
 
+    let max_total_frames = model.profile().max_total_frames;
     let s1_frames = slot1_bytes.len() / FRAME_BLOCK_SIZE;
     let s2_frames = slot2_bytes.len() / FRAME_BLOCK_SIZE;
-    if s1_frames + s2_frames > GMK104_WIRED.max_total_frames {
-        bail!(
-            "total frames ({} + {} = {}) exceeds recommended limit ({}); use --max-frames",
-            s1_frames,
-            s2_frames,
-            s1_frames + s2_frames,
-            GMK104_WIRED.max_total_frames
-        );
+    if s1_frames + s2_frames > max_total_frames {
+        if cli.debug {
+            eprintln!(
+                "Debug: bypassing frame limit ({} + {} = {} > {max_total_frames})",
+                s1_frames,
+                s2_frames,
+                s1_frames + s2_frames
+            );
+        } else {
+            bail!(
+                "total frames ({} + {} = {}) exceeds recommended limit ({}); use --max-frames or --debug",
+                s1_frames,
+                s2_frames,
+                s1_frames + s2_frames,
+                max_total_frames
+            );
+        }
     }
 
     if dry_run {
@@ -468,8 +516,18 @@ fn cmd_upload(
     })?;
     pb.finish_with_message("Upload complete");
 
-    save_slot(transport.device.vid, transport.device.pid, slot, &anim.data)?;
-    println!("Uploaded to slot {slot} and updated local slot cache.");
+    let name = display_name_for_path(file);
+    save_slot_draft(
+        slot,
+        file,
+        &name,
+        None,
+        fit,
+        true,
+        max_frames,
+        Some(frame_delay),
+    )?;
+    println!("Uploaded to slot {slot} and updated shared slot cache.");
     Ok(())
 }
 
@@ -497,12 +555,22 @@ fn cmd_upload_both(
         frame_delay
     );
 
-    if anim1.frame_count + anim2.frame_count > GMK104_WIRED.max_total_frames {
-        bail!(
-            "total frames ({}) exceeds recommended limit ({}); use --max-frames",
-            anim1.frame_count + anim2.frame_count,
-            GMK104_WIRED.max_total_frames
-        );
+    let max_total_frames = find_screen_device(cli.vid, cli.pid, cli.device.as_deref())
+        .map(|d| d.model.profile().max_total_frames)
+        .unwrap_or(GMK104_WIRED.max_total_frames);
+    if anim1.frame_count + anim2.frame_count > max_total_frames {
+        if cli.debug {
+            eprintln!(
+                "Debug: bypassing frame limit ({} > {max_total_frames})",
+                anim1.frame_count + anim2.frame_count
+            );
+        } else {
+            bail!(
+                "total frames ({}) exceeds recommended limit ({}); use --max-frames or --debug",
+                anim1.frame_count + anim2.frame_count,
+                max_total_frames
+            );
+        }
     }
 
     if dry_run {
@@ -531,10 +599,38 @@ fn cmd_upload_both(
     })?;
     pb.finish_with_message("Upload complete");
 
-    save_slot(transport.device.vid, transport.device.pid, 1, &anim1.data)?;
-    save_slot(transport.device.vid, transport.device.pid, 2, &anim2.data)?;
-    println!("Uploaded both slots and updated local slot cache.");
+    save_slot_draft(
+        1,
+        slot1_path,
+        &display_name_for_path(slot1_path),
+        None,
+        fit,
+        true,
+        max_frames,
+        Some(frame_delay),
+    )?;
+    save_slot_draft(
+        2,
+        slot2_path,
+        &display_name_for_path(slot2_path),
+        None,
+        fit,
+        true,
+        max_frames,
+        Some(frame_delay),
+    )?;
+    println!("Uploaded both slots and updated shared slot cache.");
     Ok(())
+}
+
+fn detect_rgb_model(cli: &Cli) -> KeyboardModel {
+    if let Ok(dev) = find_screen_device(cli.vid, cli.pid, cli.device.as_deref()) {
+        return dev.model;
+    }
+    if let Ok(dev) = find_via_device(cli.vid, cli.pid, cli.device.as_deref()) {
+        return dev.model;
+    }
+    KeyboardModel::Gmk104
 }
 
 fn print_rgb_state(state: &RgbState) {
@@ -552,26 +648,55 @@ fn print_rgb_state(state: &RgbState) {
     );
 }
 
+fn print_gmk87_rgb_state(cfg: &ScreenConfig) {
+    let (r, g, b) = cfg.underglow_rgb();
+    let effect = cfg.underglow_effect();
+    println!(
+        "Effect:     {} ({})",
+        effect,
+        effect_name_for_model(KeyboardModel::Gmk87, effect)
+    );
+    println!("Brightness: {}/9", cfg.underglow_brightness());
+    println!("Speed:      {}/9", cfg.underglow_speed());
+    println!("Rainbow:    {}", cfg.underglow_rainbow());
+    println!("Color:      #{:02x}{:02x}{:02x}", r, g, b);
+}
+
 fn cmd_rgb(cli: &Cli, action: &RgbAction) -> Result<()> {
     const VIA_TIMEOUT_MS: i32 = 800;
+    let model = detect_rgb_model(cli);
 
     match action {
         RgbAction::Effects => {
-            for (id, name) in RGB_EFFECTS {
+            for (id, name) in effects_for_model(model) {
                 println!("{id:>2}  {name}");
             }
             Ok(())
         }
         RgbAction::Status => {
-            let mut transport = open_via(cli)?;
-            let state = get_rgb_state(&mut transport, VIA_TIMEOUT_MS)?;
-            println!(
-                "Device:     {} ({:04x}:{:04x})",
-                transport.device.dev_path.display(),
-                transport.device.vid,
-                transport.device.pid
-            );
-            print_rgb_state(&state);
+            if model == KeyboardModel::Gmk87 {
+                let mut transport = open_screen(cli)?;
+                let cfg = read_config(&mut transport, TransferOptions::default())?;
+                println!(
+                    "Device:     {} ({:04x}:{:04x}) [{}]",
+                    transport.device.dev_path.display(),
+                    transport.device.vid,
+                    transport.device.pid,
+                    model.display_name()
+                );
+                print_gmk87_rgb_state(&cfg);
+            } else {
+                let mut transport = open_via(cli)?;
+                let state = get_rgb_state(&mut transport, VIA_TIMEOUT_MS)?;
+                println!(
+                    "Device:     {} ({:04x}:{:04x}) [{}]",
+                    transport.device.dev_path.display(),
+                    transport.device.vid,
+                    transport.device.pid,
+                    model.display_name()
+                );
+                print_rgb_state(&state);
+            }
             Ok(())
         }
         RgbAction::Set {
@@ -581,10 +706,101 @@ fn cmd_rgb(cli: &Cli, action: &RgbAction) -> Result<()> {
             color,
             hue,
             sat,
+            rainbow,
             save,
             dry_run,
         } => {
-            let parsed_effect = effect.as_deref().map(parse_effect).transpose()?;
+            let parsed_effect = effect
+                .as_deref()
+                .map(|e| {
+                    if cli.debug {
+                        if let Ok(id) = e.trim().parse::<u8>() {
+                            return Ok(id);
+                        }
+                    }
+                    parse_effect_for_model(model, e)
+                })
+                .transpose()?;
+
+            if model == KeyboardModel::Gmk87 {
+                let parsed_rgb = match color {
+                    Some(hex) => {
+                        if hue.is_some() || sat.is_some() {
+                            bail!("cannot combine --color with --hue or --sat");
+                        }
+                        Some(parse_hex_rgb(hex)?)
+                    }
+                    None => match (hue, sat) {
+                        (Some(h), Some(s)) => Some(qmk_hs_to_rgb(*h, *s)),
+                        (Some(h), None) => Some(qmk_hs_to_rgb(*h, 255)),
+                        (None, Some(_)) => {
+                            bail!("on GMK87, use --color #RRGGBB (or provide --hue as well)");
+                        }
+                        (None, None) => None,
+                    },
+                };
+
+                if brightness.is_none()
+                    && parsed_effect.is_none()
+                    && speed.is_none()
+                    && parsed_rgb.is_none()
+                    && rainbow.is_none()
+                {
+                    bail!("specify at least one option (--brightness, --effect, --speed, --color, --rainbow)");
+                }
+
+                if *dry_run {
+                    println!(
+                        "Dry-run (GMK87): would set brightness={:?}, effect={:?}, speed={:?}, rgb={:?}, rainbow={:?}",
+                        brightness, parsed_effect, speed, parsed_rgb, rainbow
+                    );
+                    return Ok(());
+                }
+
+                let mut transport = open_screen(cli)?;
+                let opts = TransferOptions::default();
+                let mut cfg = read_config(&mut transport, opts)?;
+                let _ = backup_config(transport.device.vid, transport.device.pid, &cfg)?;
+
+                if let Some(b) = brightness {
+                    if cli.debug {
+                        cfg.set_underglow_brightness_raw(*b);
+                    } else {
+                        cfg.set_underglow_brightness(*b);
+                    }
+                }
+                if let Some(e) = parsed_effect {
+                    cfg.set_underglow_effect(e);
+                }
+                if let Some(s) = speed {
+                    if cli.debug {
+                        cfg.set_underglow_speed_raw(*s);
+                    } else {
+                        cfg.set_underglow_speed(*s);
+                    }
+                }
+                if let Some((r, g, b)) = parsed_rgb {
+                    cfg.set_underglow_rgb(r, g, b);
+                    if rainbow.is_none() {
+                        cfg.set_underglow_rainbow(false);
+                    }
+                }
+                if let Some(rb) = rainbow {
+                    cfg.set_underglow_rainbow(*rb);
+                }
+
+                write_config(&mut transport, &cfg, opts)?;
+                print_gmk87_rgb_state(&cfg);
+                if *save {
+                    println!("Saved in GMK87 device config.");
+                }
+                return Ok(());
+            }
+
+            if rainbow.is_some() {
+                bail!("--rainbow is only supported on GMK87");
+            }
+
             let (parsed_hue, parsed_sat) = match color {
                 Some(hex) => {
                     if hue.is_some() || sat.is_some() {
@@ -629,6 +845,17 @@ fn cmd_rgb(cli: &Cli, action: &RgbAction) -> Result<()> {
             Ok(())
         }
         RgbAction::Off { save } => {
+            if model == KeyboardModel::Gmk87 {
+                let mut transport = open_screen(cli)?;
+                let opts = TransferOptions::default();
+                let mut cfg = read_config(&mut transport, opts)?;
+                let _ = backup_config(transport.device.vid, transport.device.pid, &cfg)?;
+                cfg.set_underglow_effect(0);
+                write_config(&mut transport, &cfg, opts)?;
+                println!("RGB turned off (persisted in GMK87 config).");
+                return Ok(());
+            }
+
             let mut transport = open_via(cli)?;
             let patch = RgbPatch {
                 effect: Some(0),
@@ -644,6 +871,10 @@ fn cmd_rgb(cli: &Cli, action: &RgbAction) -> Result<()> {
             Ok(())
         }
         RgbAction::Save => {
+            if model == KeyboardModel::Gmk87 {
+                println!("GMK87 RGB settings are already persisted directly in device config.");
+                return Ok(());
+            }
             let mut transport = open_via(cli)?;
             save_rgb(&mut transport, VIA_TIMEOUT_MS)?;
             println!("RGB settings saved to flash.");

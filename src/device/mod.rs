@@ -2,9 +2,40 @@ pub mod hidraw;
 
 use anyhow::Result;
 
+/// Supported keyboard models sharing the 0x320F:0x5055 / 0xFF1C protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyboardModel {
+    #[default]
+    Gmk104,
+    Gmk87,
+}
+
+impl KeyboardModel {
+    /// Detect keyboard model from the USB/HID product name string.
+    pub fn from_product_name(name: &str) -> Self {
+        if name.to_ascii_uppercase().contains("GMK87") {
+            Self::Gmk87
+        } else {
+            Self::Gmk104
+        }
+    }
+
+    pub const fn profile(self) -> &'static DeviceProfile {
+        match self {
+            Self::Gmk104 => &GMK104_WIRED,
+            Self::Gmk87 => &GMK87_WIRED,
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        self.profile().name
+    }
+}
+
 /// Hardware profile for a supported keyboard model.
 #[derive(Debug, Clone, Copy)]
 pub struct DeviceProfile {
+    pub model: KeyboardModel,
     pub name: &'static str,
     pub vid: u16,
     pub pid: u16,
@@ -12,16 +43,34 @@ pub struct DeviceProfile {
     pub width: u32,
     pub height: u32,
     pub max_total_frames: usize,
+    pub rgb_max_brightness: u8,
+    pub rgb_max_speed: u8,
 }
 
 pub const GMK104_WIRED: DeviceProfile = DeviceProfile {
+    model: KeyboardModel::Gmk104,
     name: "ZUOYA GMK104",
     vid: 0x320F,
     pid: 0x5055,
     interface_number: 3,
     width: 240,
     height: 135,
-    max_total_frames: 120,
+    max_total_frames: 90,
+    rgb_max_brightness: 4,
+    rgb_max_speed: 4,
+};
+
+pub const GMK87_WIRED: DeviceProfile = DeviceProfile {
+    model: KeyboardModel::Gmk87,
+    name: "ZUOYA GMK87",
+    vid: 0x320F,
+    pid: 0x5055,
+    interface_number: 3,
+    width: 240,
+    height: 135,
+    max_total_frames: 90,
+    rgb_max_brightness: 9,
+    rgb_max_speed: 9,
 };
 
 pub const VIA_INTERFACE_NUMBER: u8 = 1;

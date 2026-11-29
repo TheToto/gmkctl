@@ -4,6 +4,19 @@ use thiserror::Error;
 
 use super::packet::CONFIG_SIZE;
 
+pub const OFFSET_UNDERGLOW_EFFECT: usize = 1;
+pub const OFFSET_UNDERGLOW_BRIGHTNESS: usize = 2;
+pub const OFFSET_UNDERGLOW_SPEED: usize = 3;
+pub const OFFSET_UNDERGLOW_ORIENTATION: usize = 4;
+pub const OFFSET_UNDERGLOW_RAINBOW: usize = 5;
+pub const OFFSET_UNDERGLOW_RED: usize = 6;
+pub const OFFSET_UNDERGLOW_GREEN: usize = 7;
+pub const OFFSET_UNDERGLOW_BLUE: usize = 8;
+pub const OFFSET_WINLOCK: usize = 21;
+pub const OFFSET_LED_MODE: usize = 28;
+pub const OFFSET_LED_SATURATION: usize = 29;
+pub const OFFSET_LED_RAINBOW: usize = 31;
+pub const OFFSET_LED_COLOR: usize = 32;
 pub const OFFSET_SHOW_IMAGE: usize = 33;
 pub const OFFSET_IMAGE1_FRAMES: usize = 34;
 pub const OFFSET_TIME_START: usize = 35;
@@ -133,6 +146,78 @@ impl ScreenConfig {
 
     pub fn to_hex(&self) -> String {
         self.raw.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn underglow_effect(&self) -> u8 {
+        self.raw[OFFSET_UNDERGLOW_EFFECT]
+    }
+
+    pub fn set_underglow_effect(&mut self, effect: u8) {
+        self.raw[OFFSET_UNDERGLOW_EFFECT] = effect;
+    }
+
+    pub fn underglow_brightness(&self) -> u8 {
+        self.raw[OFFSET_UNDERGLOW_BRIGHTNESS]
+    }
+
+    pub fn set_underglow_brightness(&mut self, brightness: u8) {
+        self.raw[OFFSET_UNDERGLOW_BRIGHTNESS] = brightness.min(9);
+    }
+
+    /// Sets raw brightness byte without clamping (for debug/probing).
+    pub fn set_underglow_brightness_raw(&mut self, brightness: u8) {
+        self.raw[OFFSET_UNDERGLOW_BRIGHTNESS] = brightness;
+    }
+
+    pub fn underglow_speed(&self) -> u8 {
+        self.raw[OFFSET_UNDERGLOW_SPEED]
+    }
+
+    pub fn set_underglow_speed(&mut self, speed: u8) {
+        self.raw[OFFSET_UNDERGLOW_SPEED] = speed.min(9);
+    }
+
+    /// Sets raw speed byte without clamping (for debug/probing).
+    pub fn set_underglow_speed_raw(&mut self, speed: u8) {
+        self.raw[OFFSET_UNDERGLOW_SPEED] = speed;
+    }
+
+    pub fn underglow_orientation(&self) -> u8 {
+        self.raw[OFFSET_UNDERGLOW_ORIENTATION]
+    }
+
+    pub fn set_underglow_orientation(&mut self, orientation: u8) {
+        self.raw[OFFSET_UNDERGLOW_ORIENTATION] = if orientation != 0 { 1 } else { 0 };
+    }
+
+    pub fn underglow_rainbow(&self) -> bool {
+        self.raw[OFFSET_UNDERGLOW_RAINBOW] != 0
+    }
+
+    pub fn set_underglow_rainbow(&mut self, rainbow: bool) {
+        self.raw[OFFSET_UNDERGLOW_RAINBOW] = if rainbow { 1 } else { 0 };
+    }
+
+    pub fn underglow_rgb(&self) -> (u8, u8, u8) {
+        (
+            self.raw[OFFSET_UNDERGLOW_RED],
+            self.raw[OFFSET_UNDERGLOW_GREEN],
+            self.raw[OFFSET_UNDERGLOW_BLUE],
+        )
+    }
+
+    pub fn set_underglow_rgb(&mut self, r: u8, g: u8, b: u8) {
+        self.raw[OFFSET_UNDERGLOW_RED] = r;
+        self.raw[OFFSET_UNDERGLOW_GREEN] = g;
+        self.raw[OFFSET_UNDERGLOW_BLUE] = b;
+    }
+
+    pub fn winlock(&self) -> bool {
+        self.raw[OFFSET_WINLOCK] != 0
+    }
+
+    pub fn set_winlock(&mut self, enabled: bool) {
+        self.raw[OFFSET_WINLOCK] = if enabled { 1 } else { 0 };
     }
 
     pub fn show_image(&self) -> Result<DisplaySlot, ConfigError> {
@@ -283,5 +368,29 @@ mod tests {
         assert_eq!(out[33], 2);
         assert_eq!(u16::from_le_bytes([out[43], out[44]]), 250);
         assert_eq!(&out[35..42], &[0x09, 0x42, 0x15, 0x06, 0x28, 0x11, 0x26]);
+    }
+
+    #[test]
+    fn test_gmk87_underglow_rgb_fields_and_clamping() {
+        let orig = sample_config_bytes();
+        let mut cfg = ScreenConfig::from_bytes(&orig).unwrap();
+
+        assert_eq!(cfg.underglow_effect(), 1);
+        assert_eq!(cfg.underglow_brightness(), 4);
+        assert_eq!(cfg.underglow_speed(), 2);
+        assert!(!cfg.underglow_rainbow());
+        assert_eq!(cfg.underglow_rgb(), (255, 255, 255));
+
+        cfg.set_underglow_effect(7);
+        cfg.set_underglow_brightness(42); // clamped to 9
+        cfg.set_underglow_speed(99);      // clamped to 9
+        cfg.set_underglow_rainbow(true);
+        cfg.set_underglow_rgb(12, 34, 56);
+
+        assert_eq!(cfg.underglow_effect(), 7);
+        assert_eq!(cfg.underglow_brightness(), 9);
+        assert_eq!(cfg.underglow_speed(), 9);
+        assert!(cfg.underglow_rainbow());
+        assert_eq!(cfg.underglow_rgb(), (12, 34, 56));
     }
 }

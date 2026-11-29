@@ -7,7 +7,7 @@ use crate::device::Transport;
 use crate::protocol::config::ScreenConfig;
 use crate::protocol::packet::{
     decode_read_response, encode_read, encode_write, validate_write_ack, Command, CONFIG_SIZE,
-    FRAME_BLOCK_SIZE, MAX_PAYLOAD, REPORT_SIZE,
+    FRAME_BLOCK_SIZE, MAX_PAYLOAD,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -158,13 +158,13 @@ where
     }
 
     send_commit(transport, opts)?;
-    let _ = REPORT_SIZE; // keep import clear
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::packet::REPORT_SIZE;
     use std::collections::VecDeque;
 
     struct MockTransport {

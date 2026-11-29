@@ -7,21 +7,24 @@ use clap::ValueEnum;
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
 use image::{AnimationDecoder, DynamicImage, GenericImageView, ImageReader, RgbImage};
+use serde::{Deserialize, Serialize};
 
 use crate::protocol::packet::{DISPLAY_HEIGHT, DISPLAY_WIDTH, FRAME_BLOCK_SIZE, PIXEL_BYTES};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum FitMode {
     /// Preserves aspect ratio inside 240x135 with black letterboxing.
     Contain,
     /// Preserves aspect ratio, fills 240x135 and center-crops overflow.
     Cover,
     /// Stretches to exact 240x135.
+    #[default]
     Stretch,
 }
 
 /// Normalized crop rectangle (`0.0..=1.0` relative to source image dimensions).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CropRect {
     pub x: f64,
     pub y: f64,

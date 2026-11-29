@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -101,6 +101,8 @@ pub struct CropPreviewWidget {
     reset_btn: gtk4::Button,
     placeholder_choose_btn: gtk4::Button,
     state: Rc<RefCell<PreviewState>>,
+    suppress_controls: Rc<Cell<bool>>,
+    on_crop_changed: Rc<RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 fn rgba_to_cairo_surface(img: &image::DynamicImage) -> Result<cairo::ImageSurface> {
@@ -360,6 +362,8 @@ impl CropPreviewWidget {
             reset_btn: reset_btn.clone(),
             placeholder_choose_btn,
             state,
+            suppress_controls: Rc::new(Cell::new(false)),
+            on_crop_changed: Rc::new(RefCell::new(None)),
         };
 
         widget.wire_drawing();
@@ -375,6 +379,56 @@ impl CropPreviewWidget {
 
     pub fn current_crop(&self) -> CropRect {
         self.state.borrow().crop
+    }
+
+    pub fn aspect_locked(&self) -> bool {
+        self.state.borrow().aspect_locked
+    }
+
+    pub fn set_crop_and_aspect(&self, crop: CropRect, aspect_locked: bool) {
+        self.suppress_controls.set(true);
+        if aspect_locked {
+            self.ratio_locked_btn.set_active(true);
+        } else {
+            self.ratio_free_btn.set_active(true);
+        }
+        self.suppress_controls.set(false);
+        {
+            let mut st = self.state.borrow_mut();
+            st.aspect_locked = aspect_locked;
+            st.crop = crop;
+        }
+        self.refresh_labels();
+        self.redraw();
+    }
+
+    pub fn clear(&self) {
+        self.suppress_controls.set(true);
+        self.ratio_locked_btn.set_active(true);
+        self.suppress_controls.set(false);
+        {
+            let mut st = self.state.borrow_mut();
+            st.raw = None;
+            st.surfaces.clear();
+            st.crop = CropRect::full();
+            st.aspect_locked = true;
+            st.frame_cursor = 0;
+            st.max_frames = None;
+            st.delay_override = None;
+            st.drag = None;
+        }
+        self.refresh_labels();
+        self.redraw();
+    }
+
+    pub fn connect_crop_changed<F: Fn() + 'static>(&self, f: F) {
+        *self.on_crop_changed.borrow_mut() = Some(Box::new(f));
+    }
+
+    fn notify_crop_changed(&self) {
+        if let Some(cb) = self.on_crop_changed.borrow().as_ref() {
+            cb();
+        }
     }
 
     pub fn effective_delay_ms(&self) -> u16 {
@@ -680,9 +734,10 @@ impl CropPreviewWidget {
         }
 
         {
-            let st_ref = self.state.clone();
+            let this = self.clone();
             drag.connect_drag_end(move |_, _, _| {
-                st_ref.borrow_mut().drag = None;
+                this.state.borrow_mut().drag = None;
+                this.notify_crop_changed();
             });
         }
 
@@ -693,7 +748,7 @@ impl CropPreviewWidget {
         {
             let this = self.clone();
             self.ratio_locked_btn.connect_toggled(move |btn| {
-                if !btn.is_active() {
+                if !btn.is_active() || this.suppress_controls.get() {
                     return;
                 }
                 {
@@ -706,18 +761,20 @@ impl CropPreviewWidget {
                 }
                 this.refresh_labels();
                 this.redraw();
+                this.notify_crop_changed();
             });
         }
 
         {
             let this = self.clone();
             self.ratio_free_btn.connect_toggled(move |btn| {
-                if !btn.is_active() {
+                if !btn.is_active() || this.suppress_controls.get() {
                     return;
                 }
                 this.state.borrow_mut().aspect_locked = false;
                 this.refresh_labels();
                 this.redraw();
+                this.notify_crop_changed();
             });
         }
 
@@ -740,6 +797,7 @@ impl CropPreviewWidget {
                     }
                 }
                 this.redraw();
+                this.notify_crop_changed();
             });
         }
 

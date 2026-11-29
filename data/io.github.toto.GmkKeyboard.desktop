@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=GMK Keyboard
-Comment=Configure ZUOYA GMK104 LCD screen and RGB lighting
+Comment=Configure ZUOYA GMK104 / GMK87 LCD screen and RGB lighting
 Exec=gmk-gui
 Icon=io.github.toto.GmkKeyboard
 Terminal=false

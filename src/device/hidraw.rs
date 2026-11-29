@@ -8,8 +8,8 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 
 use super::{
-    Transport, ViaTransport, GMK104_WIRED, SCREEN_REPORT_DESCRIPTOR, VIA_INTERFACE_NUMBER,
-    VIA_REPORT_DESCRIPTOR,
+    KeyboardModel, Transport, ViaTransport, GMK104_WIRED, SCREEN_REPORT_DESCRIPTOR,
+    VIA_INTERFACE_NUMBER, VIA_REPORT_DESCRIPTOR,
 };
 use crate::protocol::packet::{REPORT_SIZE, RESPONSE_SIZE};
 use crate::protocol::rgb::VIA_REPORT_SIZE;
@@ -68,6 +68,7 @@ pub struct DiscoveredDevice {
     pub vid: u16,
     pub pid: u16,
     pub product_name: String,
+    pub model: KeyboardModel,
     pub interface_number: Option<u8>,
     pub is_screen_interface: bool,
     pub is_via_interface: bool,
@@ -168,12 +169,15 @@ pub fn discover_devices(
         let readable_writable = check_rw_access(&dev_path);
         let sysfs_path = fs::canonicalize(&dev_dir).unwrap_or(dev_dir);
 
+        let model = KeyboardModel::from_product_name(&hid_name);
+
         found.push(DiscoveredDevice {
             dev_path,
             sysfs_path,
             vid,
             pid,
             product_name: hid_name,
+            model,
             interface_number,
             is_screen_interface,
             is_via_interface,
@@ -199,7 +203,7 @@ pub fn find_screen_device(
             .with_context(|| format!("device {} not found in /sys/class/hidraw", path.display()))?;
         if !target.is_screen_interface {
             bail!(
-                "{} does not match the GMK104 screen report descriptor (0xFF1C/0x92, interface 3)",
+                "{} does not match the GMK104/GMK87 screen report descriptor (0xFF1C/0x92, interface 3)",
                 path.display()
             );
         }
@@ -209,7 +213,7 @@ pub fn find_screen_device(
     let matches: Vec<_> = devices.into_iter().filter(|d| d.is_screen_interface).collect();
     match matches.len() {
         0 => bail!(
-            "No GMK104 screen interface found (expected VID:PID {:04x}:{:04x}, interface 3). \
+            "No GMK104/GMK87 screen interface found (expected VID:PID {:04x}:{:04x}, interface 3). \
              Ensure the keyboard is connected over wired USB and run `gmkctl list`.",
             vid_filter.unwrap_or(GMK104_WIRED.vid),
             pid_filter.unwrap_or(GMK104_WIRED.pid)
@@ -335,6 +339,53 @@ fn poll_hidraw(file: &File, events: i16, timeout_ms: i32) -> Result<()> {
     }
 }
 
+fn write_hidraw_all(file: &File, buf: &[u8], timeout_ms: i32, label: &str) -> Result<()> {
+    poll_hidraw(file, libc::POLLOUT, timeout_ms)?;
+    let fd = file.as_raw_fd();
+    loop {
+        // SAFETY: buf is a valid slice for the duration of the syscall.
+        let written = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
+        if written < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err).with_context(|| format!("{label} write() failed"));
+        }
+        if written as usize != buf.len() {
+            bail!("short {label} write: wrote {written} of {} bytes", buf.len());
+        }
+        return Ok(());
+    }
+}
+
+fn read_hidraw_min(
+    file: &File,
+    buf: &mut [u8],
+    min_len: usize,
+    timeout_ms: i32,
+    label: &str,
+) -> Result<usize> {
+    poll_hidraw(file, libc::POLLIN, timeout_ms)?;
+    let fd = file.as_raw_fd();
+    loop {
+        // SAFETY: buf is a valid mutable slice for the duration of the syscall.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err).with_context(|| format!("{label} read() failed"));
+        }
+        let n = n as usize;
+        if n < min_len {
+            bail!("short {label} read: got {n} bytes (expected at least {min_len})");
+        }
+        return Ok(n);
+    }
+}
+
 pub struct HidrawTransport {
     file: File,
     pub device: DiscoveredDevice,
@@ -349,45 +400,13 @@ impl HidrawTransport {
 
 impl Transport for HidrawTransport {
     fn write_report(&mut self, report: &[u8; REPORT_SIZE]) -> Result<()> {
-        poll_hidraw(&self.file, libc::POLLOUT, 3000)?;
-        let fd = self.file.as_raw_fd();
-        loop {
-            // SAFETY: report is a valid 64-byte buffer.
-            let written = unsafe { libc::write(fd, report.as_ptr().cast(), report.len()) };
-            if written < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err).context("hidraw write() failed");
-            }
-            if written as usize != report.len() {
-                bail!("short hidraw write: wrote {written} of {} bytes", report.len());
-            }
-            return Ok(());
-        }
+        write_hidraw_all(&self.file, report, 3000, "hidraw")
     }
 
     fn read_response(&mut self, timeout_ms: i32) -> Result<Vec<u8>> {
-        poll_hidraw(&self.file, libc::POLLIN, timeout_ms)?;
-        let fd = self.file.as_raw_fd();
         let mut buf = [0u8; REPORT_SIZE];
-        loop {
-            // SAFETY: buf is a valid 64-byte mutable buffer.
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err).context("hidraw read() failed");
-            }
-            let n = n as usize;
-            if n < RESPONSE_SIZE {
-                bail!("short hidraw read: got {n} bytes (expected at least {RESPONSE_SIZE})");
-            }
-            return Ok(buf[..n].to_vec());
-        }
+        let n = read_hidraw_min(&self.file, &mut buf, RESPONSE_SIZE, timeout_ms, "hidraw")?;
+        Ok(buf[..n].to_vec())
     }
 }
 
@@ -405,48 +424,21 @@ impl HidrawViaTransport {
 
 impl ViaTransport for HidrawViaTransport {
     fn write_via(&mut self, report: &[u8; VIA_REPORT_SIZE]) -> Result<()> {
-        poll_hidraw(&self.file, libc::POLLOUT, 1000)?;
         let mut out = [0u8; VIA_REPORT_SIZE + 1];
         out[0] = 0x00; // hidraw unnumbered report ID
         out[1..].copy_from_slice(report);
-
-        let fd = self.file.as_raw_fd();
-        loop {
-            // SAFETY: out is a valid 33-byte buffer.
-            let written = unsafe { libc::write(fd, out.as_ptr().cast(), out.len()) };
-            if written < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err).context("hidraw VIA write() failed");
-            }
-            if written as usize != out.len() {
-                bail!("short hidraw VIA write: wrote {written} of {} bytes", out.len());
-            }
-            return Ok(());
-        }
+        write_hidraw_all(&self.file, &out, 1000, "hidraw VIA")
     }
 
     fn read_via(&mut self, timeout_ms: i32) -> Result<[u8; VIA_REPORT_SIZE]> {
-        poll_hidraw(&self.file, libc::POLLIN, timeout_ms)?;
-        let fd = self.file.as_raw_fd();
         let mut buf = [0u8; VIA_REPORT_SIZE];
-        loop {
-            // SAFETY: buf is a valid 32-byte mutable buffer.
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(err).context("hidraw VIA read() failed");
-            }
-            let n = n as usize;
-            if n < VIA_REPORT_SIZE {
-                bail!("short hidraw VIA read: got {n} bytes (expected {VIA_REPORT_SIZE})");
-            }
-            return Ok(buf);
-        }
+        let _ = read_hidraw_min(
+            &self.file,
+            &mut buf,
+            VIA_REPORT_SIZE,
+            timeout_ms,
+            "hidraw VIA",
+        )?;
+        Ok(buf)
     }
 }
