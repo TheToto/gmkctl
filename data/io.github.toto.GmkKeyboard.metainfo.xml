@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.toto.GmkKeyboard</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT</project_license>
+  <project_license>AGPL-3.0-only</project_license>
   <name>GMK Keyboard</name>
   <summary>Configure ZUOYA GMK104 LCD screen and RGB lighting</summary>
   <developer id="io.github.thetoto">

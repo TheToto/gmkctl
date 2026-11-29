@@ -3,7 +3,7 @@ name = "gmkctl"
 version = "0.1.0"
 edition = "2021"
 description = "CLI and Libadwaita GUI for ZUOYA GMK104 (and future GMK87) keyboard LCD & RGB control"
-license = "MIT"
+license = "AGPL-3.0-only"
 
 [[bin]]
 name = "gmkctl"
